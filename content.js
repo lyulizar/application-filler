@@ -1,0 +1,459 @@
+(() => {
+  if (window.__appFillerLoaded) return;
+  window.__appFillerLoaded = true;
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => (s || '').replace(/[*✱_\-]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+  const AUTO = {
+    'given-name': 'firstName', 'family-name': 'lastName', 'name': 'fullName', 'email': 'email',
+    'tel': 'phone', 'postal-code': 'zip', 'address-level2': 'city', 'address-level1': 'state',
+    'country': 'country', 'country-name': 'country', 'organization': 'currentCompany',
+    'organization-title': 'currentTitle', 'street-address': 'address', 'address-line1': 'address', 'url': 'portfolio'
+  };
+
+  // Order matters: more specific rules first.
+  const RULES = [
+    ['firstName', /first\s*name|given\s*name|forename/],
+    ['lastName', /last\s*name|family\s*name|surname/],
+    ['preferredName', /preferred\s*name|nickname/],
+    ['email', /e\s*mail/],
+    ['phoneCode', /country code|dial(ing)? code|calling code|phone code/],
+    ['phone', /phone|mobile|telephone|\bcell\b/],
+    ['linkedin', /linkedin/],
+    ['github', /github/],
+    ['portfolio', /portfolio|personal\s*(web)?site|website|your site/],
+    ['zip', /\bzip\b|postal/],
+    ['city', /\bcity\b|\btown\b/],
+    ['state', /\bstate\b|province/],
+    ['country', /country/],
+    ['address', /address|street/],
+    ['currentCompany', /current\s*(company|employer)|most recent\s*(company|employer)|employer|company name/],
+    ['currentTitle', /current\s*(job\s*)?(title|position)|most recent\s*(job\s*)?title|job title/],
+    ['school', /school|university|college|institution/],
+    ['degree', /degree/],
+    ['major', /\bmajor\b|field of study|discipline/],
+    ['gradYear', /graduation\s*(year|date)/],
+    ['yearsExperience', /years?\s*of\s*(relevant\s*|work\s*|professional\s*)?experience/],
+    ['salary', /salary|compensation|pay expectation/],
+    ['startDate', /start date|available to start|notice period|earliest.*start/],
+    ['authorized', /authori[sz]ed to work|legally (authori[sz]ed|eligible)|work authori[sz]ation|right to work/],
+    ['sponsorship', /sponsor/],
+    ['relocate', /relocat/],
+    ['gender', /gender/],
+    ['race', /\brace\b|ethnic/],
+    ['veteran', /veteran/],
+    ['disability', /disabilit/],
+    ['hearAbout', /how did you hear|hear about (us|this)|referral source/],
+    ['fullName', /^(full |legal |your )?name\b|full name/]
+  ];
+
+  // Only used when "auto-check consent boxes" is enabled in settings.
+  const CONSENT_RE = /\b(agree|acknowledge|consent|certify|confirm|accept|i have read|i understand|privacy|terms)\b/;
+  // Never auto-checked, even with consent auto-check on.
+  const MARKETING_RE = /newsletter|marketing|promotion|job alert|talent (community|network)|stay in touch|future (opportunit|job|role)|receive .*(email|text|sms|message)|\bsms\b|text message|whatsapp/;
+  const SPLIT = /\s*[;|,]\s*/;
+
+  const isCombo = el => el.tagName !== 'SELECT' &&
+    (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox');
+  const isChecked = el => el.type === 'checkbox' ? el.checked : el.getAttribute('aria-checked') === 'true';
+  const looseVisible = el => el.getClientRects().length > 0 || !!(el.parentElement && el.parentElement.getClientRects().length);
+
+  function labelSources(el) {
+    const out = [];
+    const aria = el.getAttribute('aria-label'); if (aria) out.push(aria);
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) out.push(lb.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
+    if (el.labels) for (const l of el.labels) out.push(l.textContent);
+    const wrap = el.closest('label'); if (wrap) out.push(wrap.textContent);
+    out.push(el.placeholder || '');
+    const lg = el.closest('fieldset')?.querySelector('legend'); if (lg) out.push(lg.textContent);
+    const c = el.parentElement?.closest('div');
+    const near = c && c.querySelector('label, legend, [class*=label]');
+    if (near) out.push(near.textContent);
+    out.push(el.name || '', el.id || '', el.getAttribute('data-qa') || '');
+    return out.map(norm).filter(Boolean);
+  }
+
+  function keyFromSources(sources) {
+    for (const s of sources) for (const [k, re] of RULES) if (re.test(s)) return k;
+    return null;
+  }
+
+  function matchKey(el) {
+    const ac = (el.getAttribute('autocomplete') || '').split(' ').pop();
+    if (AUTO[ac]) return AUTO[ac];
+    return keyFromSources(labelSources(el));
+  }
+
+  // ---------- option matching ----------
+  const mn = s => norm(s).replace(/['’.]/g, '');
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasWord = (text, w) => new RegExp('(^|[^a-z0-9])' + esc(w) + '(?![a-z0-9])').test(text);
+  const startsWord = (text, w) => new RegExp('^' + esc(w) + '(?![a-z0-9])').test(text);
+  const STOP = new Set(['of', 'the', 'and', 'in', 'a', 'an', 'to', 'for']);
+  const toks = s => mn(s).split(/[^a-z0-9+]+/).filter(w => w && !STOP.has(w));
+  const ALIASES = [
+    ['united states', 'united states of america', 'usa', 'us', 'america'],
+    ['united kingdom', 'uk', 'great britain', 'britain', 'england'],
+    ['yes', 'y'], ['no', 'n'],
+    ['masters', 'master', 'master of science', 'master of arts', 'ms', 'msc', 'ma'],
+    ['bachelors', 'bachelor', 'bachelor of science', 'bachelor of arts', 'bs', 'bsc', 'ba'],
+    ['phd', 'doctorate', 'doctor of philosophy'],
+    ['female', 'woman', 'women', 'f'],
+    ['male', 'man', 'men', 'm'],
+    ['non binary', 'nonbinary', 'genderqueer', 'gender non conforming', 'gender nonconforming']
+  ];
+  const expand = a => [a, ...((ALIASES.find(g => g.includes(a)) || []).filter(x => x !== a))];
+  let HINT = []; // variants of the user's country, used to break ties (e.g. many "+1" countries)
+
+  function pickOne(opts, ans) {
+    const a0 = mn(ans); if (!a0) return null;
+    const t = o => mn(o.text);
+    if (/decline|prefer not|do not wish|dont wish/.test(a0))
+      return opts.find(o => /decline|prefer not|not wish|dont wish|choose not/.test(t(o))) || null;
+
+    const variants = expand(a0);
+    const tiers = [
+      (a, o) => t(o) === a,
+      (a, o) => startsWord(t(o), a),
+      (a, o) => a.length > 1 && hasWord(t(o), a),
+      (a, o) => t(o).length > 2 && hasWord(a, t(o))
+    ];
+    for (const tier of tiers) {
+      const hits = opts.filter(o => variants.some(a => tier(a, o)));
+      if (hits.length === 1) return hits[0];
+      if (hits.length > 1) return hits.find(o => HINT.some(h => hasWord(t(o), h))) || hits[0];
+    }
+    // Last resort: word overlap, only when there is one clear winner
+    const A = new Set(toks(a0));
+    let best = null, bestScore = 0, tie = false;
+    if (A.size) for (const o of opts) {
+      const O = new Set(toks(o.text)); if (!O.size) continue;
+      const inter = [...A].filter(w => O.has(w)).length;
+      const score = inter / (A.size + O.size - inter);
+      if (score > bestScore) { best = o; bestScore = score; tie = false; }
+      else if (score === bestScore && score > 0) tie = true;
+    }
+    return bestScore >= 0.5 && !tie ? best : null;
+  }
+
+  // "Female // Woman": try each alternative in order, first one that matches wins
+  function pick(opts, ans) {
+    for (const alt of String(ans).split('//')) {
+      const m = pickOne(opts, alt.trim());
+      if (m) return m;
+    }
+    return null;
+  }
+  const firstAlt = ans => String(ans).split('//')[0].trim();
+
+  function setValue(el, val) {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  }
+
+  function mark(el, ai) {
+    el.style.boxShadow = `0 0 0 2px ${ai ? '#7c3aed' : '#16a34a'}`;
+    el.title = ai ? 'AI-drafted: please review and edit' : 'Filled by Application Filler';
+  }
+
+  const valueFor = (key, p) =>
+    key === 'fullName' ? [p.firstName, p.lastName].filter(Boolean).join(' ')
+    : key === 'phoneCode' ? (p.phoneCode || ((p.phone || '').match(/^\+\d{1,3}/) || [''])[0])
+    : (p[key] || '');
+
+  function customAnswer(sources, answers) {
+    const hay = sources.join(' | ');
+    for (const a of answers) {
+      const kws = (a.q || '').split(',').map(norm).filter(Boolean);
+      if (kws.length && kws.some(k => hay.includes(k))) return a.a;
+    }
+    return null;
+  }
+
+  const PLACEHOLDER_RE = /^(select|choose|please|pick|--|—|none$|\s*$)/i;
+  function selectHasValue(el) {
+    if (el.multiple) return el.selectedOptions.length > 0;
+    const o = el.selectedOptions[0];
+    if (!o || !el.value) return false;
+    if (o.disabled || o.hidden) return false;
+    return !PLACEHOLDER_RE.test(o.textContent.trim());
+  }
+
+  // ---------- native <select> ----------
+  function fillSelect(el, ans) {
+    const opts = [...el.options].map(o => ({ text: o.textContent, value: o.value, o }));
+    if (el.multiple) {
+      let any = false;
+      for (const v of String(ans).split(SPLIT).filter(Boolean)) {
+        const m = pick(opts, v); if (m) { m.o.selected = true; any = true; }
+      }
+      if (any) { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
+      return any;
+    }
+    const m = pick(opts, ans);
+    if (!m) return false;
+    setValue(el, m.value);
+    return true;
+  }
+
+  // ---------- custom dropdowns (React-Select, Workday, ARIA comboboxes) ----------
+  const fireMouse = (el, types) => types.forEach(t =>
+    el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+  const clickFull = el => fireMouse(el, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+  const pressKey = (el, k, code) => ['keydown', 'keyup'].forEach(t =>
+    el.dispatchEvent(new KeyboardEvent(t, { key: k, code, keyCode: code === 'Escape' ? 27 : 40, bubbles: true, cancelable: true })));
+
+  const OPTION_SEL = '[role="option"], [class*="select__option"], li[class*="option"]';
+
+  function visibleOptions(combo) {
+    const owned = document.getElementById(combo.getAttribute('aria-controls') || combo.getAttribute('aria-owns') || '__none__');
+    const scope = owned && owned.getClientRects().length ? owned : document;
+    return [...scope.querySelectorAll(OPTION_SEL)]
+      .filter(n => n.getClientRects().length)
+      .map(n => ({ text: n.textContent, value: n.textContent, n }));
+  }
+
+  async function waitOptions(combo, ms) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      const o = visibleOptions(combo);
+      if (o.length) return o;
+      await sleep(100);
+    }
+    return [];
+  }
+
+  function comboHasValue(el) {
+    if (el.tagName !== 'INPUT') return !/^(select|choose|please|--|\s*$)/i.test(el.textContent.trim());
+    if (el.value) return true;
+    const box = el.closest('[class*="control"], [class*="select"]') || el.parentElement;
+    return !!(box && box.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]'));
+  }
+
+  async function fillCombo(el, ans) {
+    const isInput = el.tagName === 'INPUT';
+    el.focus();
+    if (isInput) { clickFull(el); pressKey(el, 'ArrowDown', 'ArrowDown'); } else el.click();
+    let opts = await waitOptions(el, 1500);
+    let m = pick(opts, ans);
+    if (!m && isInput) {                       // type to filter long lists, then retry
+      setValue(el, firstAlt(ans));
+      await sleep(400);
+      opts = await waitOptions(el, 1200);
+      m = pick(opts, ans);
+    }
+    if (m) { clickFull(m.n); await sleep(150); return true; }
+    pressKey(el, 'Escape', 'Escape');
+    if (isInput && el.value) setValue(el, '');
+    return false;
+  }
+
+  // ---------- radios / checkboxes ----------
+  const optionLabel = r =>
+    r.labels?.[0]?.textContent || r.closest('label')?.textContent ||
+    (r.tagName !== 'INPUT' ? r.textContent : r.parentElement?.textContent) || r.value || '';
+
+  function groupSources(r) {
+    const c = r.closest('fieldset,[role=radiogroup],[role=group]');
+    const src = [];
+    if (c) {
+      const a = c.getAttribute('aria-label'); if (a) src.push(a);
+      const lb = c.getAttribute('aria-labelledby');
+      if (lb) src.push(lb.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
+      const lg = c.querySelector('legend'); if (lg) src.push(lg.textContent);
+      if (c.previousElementSibling) src.push(c.previousElementSibling.textContent);
+      src.push((c.textContent || '').slice(0, 250));
+    } else {
+      const p = r.closest('div')?.parentElement;
+      if (p) src.push((p.textContent || '').slice(0, 250));
+    }
+    return src.map(norm).filter(Boolean);
+  }
+
+  function groupBy(list, keyFn) {
+    const m = new Map();
+    list.forEach((el, i) => {
+      const k = keyFn(el, i);
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(el);
+    });
+    return [...m.values()];
+  }
+
+  async function setResume(input, resume) {
+    const blob = await (await fetch(resume.dataUrl)).blob();
+    const file = new File([blob], resume.name, { type: resume.type || blob.type });
+    const dt = new DataTransfer(); dt.items.add(file);
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function toast(msg) {
+    const d = document.createElement('div');
+    d.textContent = msg;
+    d.style.cssText = 'position:fixed;bottom:70px;right:20px;z-index:2147483647;background:#111827;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;box-shadow:0 4px 14px rgba(0,0,0,.3);max-width:300px';
+    document.documentElement.appendChild(d);
+    setTimeout(() => d.remove(), 8000);
+  }
+
+  // ---------- one pass over the page ----------
+  async function sweep(ctx) {
+    const { profile, answers, settings, resume } = ctx;
+
+    // Radio groups
+    const radios = [...document.querySelectorAll('input[type=radio]:not([disabled])')].filter(looseVisible);
+    for (const rs of groupBy(radios, (r, i) => r.name ? r.name + '|' + (r.form?.id || '') : 'solo' + i)) {
+      if (ctx.tried.has(rs[0])) continue; ctx.tried.add(rs[0]);
+      if (rs.some(r => r.checked)) continue; // answered radio group: leave it alone
+      const src = groupSources(rs[0]);
+      const ans = customAnswer(src, answers) ?? (() => { const k = keyFromSources(src); return k ? valueFor(k, profile) : ''; })();
+      if (!ans) continue;
+      const m = pick(rs.map(r => ({ text: optionLabel(r), value: r.value, r })), ans);
+      if (m) { m.r.click(); mark(m.r.parentElement || m.r); ctx.filled++; }
+    }
+
+    // Checkbox groups (never unchecks anything)
+    const cbs = [...document.querySelectorAll('input[type=checkbox]:not([disabled]), [role=checkbox]:not(input):not([aria-disabled=true])')]
+      .filter(looseVisible);
+    for (const g of groupBy(cbs, (c, i) => c.closest('fieldset,[role=group]') || (c.name ? c.name + '|' + (c.form?.id || '') : 'solo' + i))) {
+      if (ctx.tried.has(g[0])) continue; ctx.tried.add(g[0]);
+      const labels = g.map(optionLabel);
+      const src = g.length === 1 ? [norm(labels[0]), ...labelSources(g[0])] : groupSources(g[0]);
+      let ans = customAnswer(src.concat(labels.map(norm)), answers);
+      if (ans == null) { const k = keyFromSources(src); if (k) ans = valueFor(k, profile) || null; }
+
+      let wanted = [];
+      if (ans) {
+        const vals = String(ans).split(SPLIT).filter(Boolean);
+        if (g.length === 1) {
+          if (vals.some(v => /^(yes|y|true|check|checked|agree|on|1)$/i.test(v))) wanted = [g[0]];
+        } else {
+          for (const v of vals) {
+            const m = pick(g.map((c, i) => ({ text: labels[i], c })), v);
+            if (m) wanted.push(m.c);
+          }
+        }
+      } else if (settings.autoConsent && g.length === 1) {
+        const t = norm(labels[0]);
+        if (CONSENT_RE.test(t) && !MARKETING_RE.test(t)) wanted = [g[0]];
+      }
+      for (const c of wanted) {
+        if (!isChecked(c)) { c.click(); mark(c.parentElement || c); ctx.filled++; }
+      }
+    }
+
+    // Text inputs, textareas, native selects, custom dropdowns, file inputs
+    const els = [...document.querySelectorAll('input,textarea,select,[role="combobox"],[aria-haspopup="listbox"]')].filter(el => {
+      if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') return false;
+      const combo = isCombo(el);
+      if (!combo && el.tagName === 'INPUT' &&
+        ['hidden', 'submit', 'button', 'image', 'reset', 'password', 'radio', 'checkbox'].includes(el.type)) return false;
+      if (combo && el.tagName !== 'INPUT' && el.querySelector('input')) return false; // wrapper of an input combobox
+      if (el.type === 'file') return true;
+      return el.getClientRects().length > 0;
+    });
+
+    for (const el of els) {
+      if (ctx.tried.has(el)) continue; ctx.tried.add(el);
+      const sources = labelSources(el);
+
+      if (el.type === 'file') {
+        const hay = sources.join(' ');
+        if (resume && /resume|\bcv\b|curriculum/.test(hay) && !/cover/.test(hay) && !el.files.length) {
+          try { await setResume(el, resume); ctx.filled++; } catch (e) { /* ignore */ }
+        }
+        continue;
+      }
+
+      const combo = isCombo(el);
+      const isSelect = el.tagName === 'SELECT';
+      // Already answered: leave it alone
+      const has = combo ? comboHasValue(el)
+        : isSelect ? selectHasValue(el)
+        : !!el.value.trim();
+      if (has) continue;
+
+      let ans = customAnswer(sources, answers);
+      const key = ans == null ? matchKey(el) : null;
+      if (ans == null && key) ans = valueFor(key, profile);
+
+      if (ans) {
+        let ok;
+        if (combo) ok = await fillCombo(el, ans);
+        else if (isSelect) ok = fillSelect(el, ans);
+        else { setValue(el, firstAlt(ans)); ok = true; }
+        if (ok) { mark(combo && el.tagName === 'INPUT' ? (el.closest('[class*="control"]') || el) : el, false); ctx.filled++; }
+        else ctx.missed.push((sources[0] || el.name || 'a dropdown').slice(0, 40));
+        continue;
+      }
+
+      // Open-ended question with no stored answer -> optional AI draft
+      const q = sources[0] || '';
+      const looksOpen = el.tagName === 'TEXTAREA' || q.length > 40 || q.includes('?');
+      if (!combo && !key && !isSelect && looksOpen && settings.aiEnabled && settings.apiKey && ctx.aiCalls < 8 && q) {
+        ctx.aiCalls++;
+        const r = await chrome.runtime.sendMessage({ type: 'AI_DRAFT', question: q, job: ctx.jobText });
+        if (r && r.text && r.text.trim() !== 'NEEDS_INPUT') { setValue(el, r.text); mark(el, true); ctx.drafted++; }
+      }
+    }
+  }
+
+  async function fill() {
+    const KEYS = ['profile', 'answers', 'settings', 'resume'];
+    let store = await chrome.storage.local.get(KEYS);
+    if (!store.profile || !Object.values(store.profile).some(Boolean)) {
+      try { await chrome.runtime.sendMessage({ type: 'SEED' }); } catch (e) { /* ignore */ }
+      store = await chrome.storage.local.get(KEYS);
+    }
+    const { profile = {}, answers = [], settings = {}, resume } = store;
+    HINT = profile.country ? expand(mn(profile.country)) : [];
+    const ctx = {
+      profile, answers, settings, resume,
+      jobText: (document.title + '\n' + (document.body?.innerText || '')).slice(0, 6000),
+      filled: 0, drafted: 0, aiCalls: 0, missed: [], tried: new WeakSet()
+    };
+    await sweep(ctx);
+    await sleep(600);
+    await sweep(ctx); // second pass catches questions revealed by earlier answers
+
+    if (ctx.filled + ctx.drafted + ctx.missed.length > 0 || window === window.top) {
+      let msg = `Filled ${ctx.filled} field(s)`;
+      if (ctx.drafted) msg += `, drafted ${ctx.drafted} with AI (purple)`;
+      if (ctx.missed.length) msg += `. No matching option for: ${[...new Set(ctx.missed)].slice(0, 3).join(', ')}`;
+      toast(msg + '. Review everything, then submit yourself.');
+    }
+    return { filled: ctx.filled, drafted: ctx.drafted };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _s, send) => {
+    if (msg.type === 'FILL') { fill().then(send).catch(e => send({ error: String(e) })); return true; }
+  });
+
+  // Floating button (top frame only, only when the page looks like a form)
+  if (window === window.top) {
+    let host = null, tries = 0;
+    const looksLikeForm = () => {
+      let hits = 0;
+      document.querySelectorAll('input,textarea,select').forEach(el => {
+        if (el.getClientRects().length && matchKey(el)) hits++;
+      });
+      return hits >= 3;
+    };
+    const timer = setInterval(() => {
+      if (host || ++tries > 20) return clearInterval(timer);
+      if (!looksLikeForm()) return;
+      host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = `<button style="position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#4f46e5;color:#fff;border:0;border-radius:999px;padding:10px 16px;font:600 13px system-ui;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.3)">Fill application</button>`;
+      root.querySelector('button').onclick = () => chrome.runtime.sendMessage({ type: 'FILL_TAB' });
+      document.documentElement.appendChild(host);
+    }, 3000);
+  }
+})();

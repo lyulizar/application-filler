@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Application Filler</title><style>
+body{max-width:760px;margin:30px auto;padding:0 16px;font:14px system-ui;color:#111827}
+h1{font-size:22px}h2{font-size:15px;margin:28px 0 8px;padding-top:12px;border-top:1px solid #e5e7eb}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;color:#4b5563;margin-bottom:3px}
+input[type=text],textarea,select{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #d1d5db;border-radius:6px;font:inherit}
+textarea{min-height:70px}.full{grid-column:1/-1}
+.row{display:grid;grid-template-columns:1fr 2fr auto;gap:8px;margin-bottom:8px;align-items:start}
+button{padding:8px 14px;border:0;border-radius:6px;background:#4f46e5;color:#fff;font-weight:600;cursor:pointer}
+button.sec{background:#e5e7eb;color:#111827}.note{color:#6b7280;font-size:12px}
+#saved{margin-left:10px;color:#16a34a}
+</style></head><body>
+<h1>Application Filler: your profile</h1>
+<p class="note">Stored only in this browser. The extension fills fields and never submits.</p>
+<div id="profile"></div>
+
+<h2>Custom answers</h2>
+<p class="note">For recurring questions. Left box: keywords (comma-separated) that appear in the question. Right box: your answer. These take priority over everything else.<br>Dropdowns and radio buttons: put the option text you want (e.g. "Yes", "LinkedIn").<br>Checkbox lists and multi-selects: separate several choices with semicolons (e.g. "Python; SQL; Tableau").<br>A single checkbox (e.g. "I am 18 or older"): answer "Yes" to tick it.<br>Several acceptable wordings: separate them with // and they are tried in order (e.g. "Female // Woman // F"). Text boxes get the first one.</p>
+<div id="answers"></div>
+<button class="sec" id="addAns">+ Add answer</button>
+
+<h2>Resume file</h2>
+<input type="file" id="resume" accept=".pdf,.doc,.docx">
+<span id="resumeName" class="note"></span> <button class="sec" id="clearResume">Remove</button>
+
+<h2>Settings</h2>
+<p class="note">Fields, dropdowns and radio groups that already have an answer are always left alone.</p>
+<p><label><input type="checkbox" id="autoConsent"> Also tick acknowledgement / consent / certification checkboxes (off by default). Marketing and job-alert boxes are never ticked.</label></p>
+<p style="margin-top:14px"><label><input type="checkbox" id="aiEnabled"> Draft answers to open-ended questions with Claude (optional)</label></p>
+<div class="grid">
+  <div><label>Anthropic API key</label><input type="text" id="apiKey" placeholder="sk-ant-..." autocomplete="off"></div>
+  <div><label>Model</label><input type="text" id="model" placeholder="claude-sonnet-5-5"></div>
+</div>
+<p class="note">With AI on, the question, the job page text, and your profile are sent to the Anthropic API. AI drafts are highlighted purple. Anything it can't support from your profile is left blank.</p>
+
+<h2>Backup</h2>
+<p class="note">Safari can wipe a temporary extension's saved data. Export a backup after saving, then either use Import here or put the file in the extension folder named <b>profile.json</b>. If the extension finds it empty, it restores from that file automatically. Your API key is never included.</p>
+<button class="sec" id="export">Export backup</button>
+<input type="file" id="import" accept=".json" style="margin-left:8px"> <span id="bk" class="note"></span>
+
+<p style="margin-top:24px"><button id="save">Save</button><span id="saved"></span></p>
+<script src="fields.js"></script><script src="options.js"></script></body></html>
