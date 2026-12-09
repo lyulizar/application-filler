@@ -201,15 +201,17 @@
     return bestC >= 0.6 && !tie ? best : null;
   }
 
+  // Alternatives are separated by " // " WITH spaces, so URLs (https://...) are never cut apart.
+  const ALT_SEP = /\s+\/\/\s+/;
   // "Female // Woman": try each alternative in order, first one that matches wins
   function pick(opts, ans) {
-    for (const alt of String(ans).split('//')) {
+    for (const alt of String(ans).split(ALT_SEP)) {
       const m = pickOne(opts, alt.trim());
       if (m) return m;
     }
     return null;
   }
-  const firstAlt = ans => String(ans).split('//')[0].trim();
+  const firstAlt = ans => String(ans).split(ALT_SEP)[0].trim();
 
   function setValue(el, val) {
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
@@ -253,6 +255,11 @@
     if (o.disabled || o.hidden) return false;
     return !PLACEHOLDER_RE.test(o.textContent.trim());
   }
+
+  // A site often pre-fills "https:" / "https://" / "linkedin.com/in/" as a starting point. That is not an answer,
+  // so such a field counts as empty (anything the person actually typed still counts as answered).
+  const PREFIX_ONLY = /^(https?:?(\/\/?)?(www\.?)?|www\.?|(https?:\/\/)?(www\.)?(linkedin\.com(\/in)?|github\.com)\/?)$/i;
+  const isEmptyish = v => { const t = (v || '').trim(); return !t || PREFIX_ONLY.test(t); };
 
   // ---------- native <select> ----------
   function fillSelect(el, ans) {
@@ -485,7 +492,7 @@
       // Already answered: leave it alone
       const has = combo ? comboHasValue(el)
         : isSelect ? selectHasValue(el)
-        : !!el.value.trim();
+        : !isEmptyish(el.value);
       if (has) continue;
 
       let ans = customAnswer(sources, answers);

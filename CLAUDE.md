@@ -5,7 +5,7 @@ Built for Safari on macOS (loaded as a temporary extension); also works in Chrom
 
 ## Hard rules
 - NEVER click Submit/Apply/Next or submit a form. The extension only fills fields; the user reviews and submits.
-- Already-answered questions are never changed: text, selects, custom dropdowns, radio groups and file inputs that have a value are skipped. There is deliberately no overwrite setting.
+- Already-answered questions are never changed: text, selects, custom dropdowns, radio groups and file inputs that have a value are skipped. There is deliberately no overwrite setting. A field holding only a URL prefix the site pre-filled ("https:", "https://", "linkedin.com/in/") counts as empty.
 - Never untick a checkbox. Never auto-tick marketing/newsletter/SMS/job-alert boxes.
 - Consent/certification checkboxes are ticked only if the user enabled "autoConsent" in settings (off by default).
 - AI drafting is optional and off by default. It must use only facts from the user's profile and return NEEDS_INPUT otherwise.
@@ -25,7 +25,7 @@ If nothing matches, the field is skipped and listed in the toast so the user can
 
 ## Custom answers
 Left box: comma-separated keywords found in the question (whole words only; the most specific/longest match wins; the whole box also counts as one phrase). Right box: the answer. These override everything else.
-Alternatives: "Female // Woman" are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
+Alternatives: "Female // Woman" (separator is " // " WITH spaces, so URLs like https://x.com are never split) are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
 Checkbox lists and multi-selects: separate choices with semicolons. Single checkbox: answer "Yes".
 
 ## Safari setup (macOS)
