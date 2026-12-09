@@ -55,9 +55,42 @@
   const SPLIT = /\s*[;|,]\s*/;
 
   const isCombo = el => el.tagName !== 'SELECT' &&
-    (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox');
+    (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox' ||
+      (el.tagName === 'INPUT' && el.getAttribute('aria-autocomplete') === 'list'));
   const isChecked = el => el.type === 'checkbox' ? el.checked : el.getAttribute('aria-checked') === 'true';
   const looseVisible = el => el.getClientRects().length > 0 || !!(el.parentElement && el.parentElement.getClientRects().length);
+
+  // Question text that is not formally linked to the control (plain <div>/<label> above a custom dropdown):
+  // climb a few levels and take the text block immediately before the field. Only the directly preceding
+  // sibling is used, so a label that belongs to a different field is never picked up.
+  function ancestorLabels(el) {
+    let n = el;
+    for (let i = 0; i < 7 && n && n !== document.body; i++, n = n.parentElement) {
+      const prev = n.previousElementSibling;
+      if (!prev || /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(prev.tagName) || prev.querySelector('input,select,textarea')) continue;
+      const txt = spacedText(prev);
+      // skip empty blocks and the widget's own placeholder ("Select...", "Choose", "Search")
+      if (txt && txt.length < 300 && !(txt.length <= 20 && /^(select|choose|search|pick|--|\.\.\.)/i.test(txt))) return [txt];
+    }
+    return [];
+  }
+
+  // Up to `max` text blocks above a control (heading + instruction line), nearest first. Stops at the previous
+  // field, so text from another question is never included. Used to group checkboxes/radios and name the question.
+  function ancestorLabelsMulti(el, max = 3) {
+    const out = [];
+    let n = el;
+    for (let i = 0; i < 7 && n && n !== document.body && out.length < max; i++, n = n.parentElement) {
+      for (let p = n.previousElementSibling; p && out.length < max; p = p.previousElementSibling) {
+        const ins = p.matches('input,select,textarea') ? [p] : [...p.querySelectorAll('input,select,textarea')];
+        if (ins.length && ins.every(i => el.name && i.type === el.type && i.name === el.name)) continue; // same group: look past it
+        if (ins.length || p.tagName === 'BUTTON') break;
+        const txt = spacedText(p);
+        if (txt && txt.length < 300 && !(txt.length <= 20 && /^(select|choose|search|pick|--|\.\.\.)/i.test(txt)) && !out.includes(txt)) out.push(txt);
+      }
+    }
+    return out;
+  }
 
   function labelSources(el) {
     const out = [];
@@ -71,12 +104,27 @@
     const c = el.parentElement?.closest('div');
     const near = c && c.querySelector('label, legend, [class*=label]');
     if (near) out.push(near.textContent);
+    out.push(...ancestorLabels(el));
     out.push(el.name || '', el.id || '', el.getAttribute('data-qa') || '');
     return out.map(norm).filter(Boolean);
   }
 
   function keyFromSources(sources) {
     for (const s of sources) for (const [k, re] of RULES) if (re.test(s)) return k;
+    return null;
+  }
+
+  // Like keyFromSources, but for text that may contain several questions (a card with gender AND race):
+  // the topic mentioned LAST, i.e. nearest to the options, wins instead of the first rule in the list.
+  function keyFromGroupSources(sources) {
+    for (const s of sources) {
+      let best = null, at = -1;
+      for (const [k, re] of RULES) {
+        const m = re.exec(s);
+        if (m && m.index > at) { best = k; at = m.index; }
+      }
+      if (best) return best;
+    }
     return null;
   }
 
@@ -91,8 +139,12 @@
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hasWord = (text, w) => new RegExp('(^|[^a-z0-9])' + esc(w) + '(?![a-z0-9])').test(text);
   const startsWord = (text, w) => new RegExp('^' + esc(w) + '(?![a-z0-9])').test(text);
-  const STOP = new Set(['of', 'the', 'and', 'in', 'a', 'an', 'to', 'for']);
-  const toks = s => mn(s).split(/[^a-z0-9+]+/).filter(w => w && !STOP.has(w));
+  const STOP = new Set(['of', 'the', 'and', 'in', 'a', 'an', 'to', 'for', 'i', 'am', 'is', 'are', 'do', 'does', 'did',
+    'my', 'me', 'or', 'as', 'that', 'this', 'it', 'one', 'had', 'been', 'was', 'be']);
+  const NEG = new Set(['no', 'not', 'dont', 'never', 'none', 'without', 'neither', 'nor', 'cannot', 'cant', 'isnt', 'arent', 'wont']);
+  const stem = w => w.length > 3 ? w.replace(/ies$/, 'y').replace(/s$/, '') : w;   // disabilities -> disability
+  const toks = s => mn(s).split(/[^a-z0-9+]+/).filter(w => w && !STOP.has(w)).map(stem);
+  const isNeg = s => mn(s).split(/[^a-z0-9]+/).some(w => NEG.has(w));              // "not a veteran" vs "a veteran"
   const ALIASES = [
     ['united states', 'united states of america', 'usa', 'us', 'america'],
     ['united kingdom', 'uk', 'great britain', 'britain', 'england'],
@@ -107,12 +159,15 @@
   const expand = a => [a, ...((ALIASES.find(g => g.includes(a)) || []).filter(x => x !== a))];
   let HINT = []; // variants of the user's country, used to break ties (e.g. many "+1" countries)
 
+  const DECLINE_ANS = /decline|prefer not|rather not|choose not|do not wish|dont wish|do not want|dont want|not to (say|answer|disclose|identify)/;
+  const DECLINE_OPT = /decline|prefer not|rather not|choose not|not wish|dont wish|do not want|dont want|not to (say|answer|disclose|identify)|not (want|wish) to/;
+
   function pickOne(opts, ans) {
     const a0 = mn(ans); if (!a0) return null;
     const t = o => mn(o.text);
-    if (/decline|prefer not|do not wish|dont wish/.test(a0))
-      return opts.find(o => /decline|prefer not|not wish|dont wish|choose not/.test(t(o))) || null;
+    if (DECLINE_ANS.test(a0)) return opts.find(o => DECLINE_OPT.test(t(o))) || null;
 
+    const neg = isNeg(a0);
     const variants = expand(a0);
     const tiers = [
       (a, o) => t(o) === a,
@@ -123,19 +178,27 @@
     for (const tier of tiers) {
       const hits = opts.filter(o => variants.some(a => tier(a, o)));
       if (hits.length === 1) return hits[0];
-      if (hits.length > 1) return hits.find(o => HINT.some(h => hasWord(t(o), h))) || hits[0];
+      if (hits.length > 1) {
+        // "Veteran" must not pick "I am NOT a veteran": prefer options with the same polarity
+        const same = hits.filter(o => isNeg(o.text) === neg);
+        const pool = same.length ? same : hits;
+        return pool.find(o => HINT.some(h => hasWord(t(o), h))) || pool[0];
+      }
     }
-    // Last resort: word overlap, only when there is one clear winner
-    const A = new Set(toks(a0));
-    let best = null, bestScore = 0, tie = false;
-    if (A.size) for (const o of opts) {
+    // Last resort: shared meaningful words (plurals ignored), same yes/no polarity, one clear winner.
+    // "Do not have disabilities" -> "No, I do not have a disability and have not had one in the past"
+    const A = new Set(toks(a0).filter(w => !NEG.has(w)));
+    if (!A.size) return null;
+    let best = null, bestC = 0, bestP = 0, tie = false;
+    for (const o of opts) {
+      if (isNeg(o.text) !== neg) continue;
       const O = new Set(toks(o.text)); if (!O.size) continue;
-      const inter = [...A].filter(w => O.has(w)).length;
-      const score = inter / (A.size + O.size - inter);
-      if (score > bestScore) { best = o; bestScore = score; tie = false; }
-      else if (score === bestScore && score > 0) tie = true;
+      const inter = [...A].filter(w => O.has(w)).length; if (!inter) continue;
+      const c = inter / A.size, p = inter / O.size;
+      if (c > bestC || (c === bestC && p > bestP)) { best = o; bestC = c; bestP = p; tie = false; }
+      else if (c === bestC && p === bestP) tie = true;
     }
-    return bestScore >= 0.5 && !tie ? best : null;
+    return bestC >= 0.6 && !tie ? best : null;
   }
 
   // "Female // Woman": try each alternative in order, first one that matches wins
@@ -167,13 +230,19 @@
     : key === 'phoneCode' ? (p.phoneCode || ((p.phone || '').match(/^\+\d{1,3}/) || [''])[0])
     : (p[key] || '');
 
+  // Keywords match whole words only ("city" must not match "ethnicity", "state" must not match "United States"),
+  // and the most specific (longest) matching keyword wins, so a long question beats a one-word keyword.
+  // The whole text of the left box counts as one phrase too, so questions that contain commas still work.
   function customAnswer(sources, answers) {
-    const hay = sources.join(' | ');
+    const hay = norm(sources.join(' | '));
+    let best = null, bestLen = 0;
     for (const a of answers) {
-      const kws = (a.q || '').split(',').map(norm).filter(Boolean);
-      if (kws.length && kws.some(k => hay.includes(k))) return a.a;
+      const q = a.q || '';
+      for (const k of [norm(q), ...q.split(',').map(norm)]) {
+        if (k && k.length > bestLen && hasWord(hay, k)) { best = a.a; bestLen = k.length; }
+      }
     }
-    return null;
+    return best;
   }
 
   const PLACEHOLDER_RE = /^(select|choose|please|pick|--|—|none$|\s*$)/i;
@@ -209,13 +278,13 @@
   const pressKey = (el, k, code) => ['keydown', 'keyup'].forEach(t =>
     el.dispatchEvent(new KeyboardEvent(t, { key: k, code, keyCode: code === 'Escape' ? 27 : 40, bubbles: true, cancelable: true })));
 
-  const OPTION_SEL = '[role="option"], [class*="select__option"], li[class*="option"]';
+  const OPTION_SEL = '[role="option"], [id*="-option-"], [class*="__option"], [class*="-option"], li[class*="option"]';
 
   function visibleOptions(combo) {
     const owned = document.getElementById(combo.getAttribute('aria-controls') || combo.getAttribute('aria-owns') || '__none__');
     const scope = owned && owned.getClientRects().length ? owned : document;
-    return [...scope.querySelectorAll(OPTION_SEL)]
-      .filter(n => n.getClientRects().length)
+    const all = [...scope.querySelectorAll(OPTION_SEL)].filter(n => n.getClientRects().length);
+    return all.filter(n => !all.some(m => m !== n && n.contains(m))) // leaf-most only, not wrapper lists
       .map(n => ({ text: n.textContent, value: n.textContent, n }));
   }
 
@@ -259,19 +328,40 @@
     r.labels?.[0]?.textContent || r.closest('label')?.textContent ||
     (r.tagName !== 'INPUT' ? r.textContent : r.parentElement?.textContent) || r.value || '';
 
+  // textContent glues neighbouring elements together ("Race" + "White" -> "RaceWhite"); join text nodes with spaces instead
+  const spacedText = n => {
+    if (!n) return '';
+    const out = [], w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    for (let x; (x = w.nextNode());) { const v = x.nodeValue.trim(); if (v) out.push(v); }
+    return out.join(' ');
+  };
+
   function groupSources(r) {
     const c = r.closest('fieldset,[role=radiogroup],[role=group]');
+    const multi = ancestorLabelsMulti(r);
     const src = [];
     if (c) {
       const a = c.getAttribute('aria-label'); if (a) src.push(a);
       const lb = c.getAttribute('aria-labelledby');
       if (lb) src.push(lb.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
       const lg = c.querySelector('legend'); if (lg) src.push(lg.textContent);
-      if (c.previousElementSibling) src.push(c.previousElementSibling.textContent);
-      src.push((c.textContent || '').slice(0, 250));
+      if (c.previousElementSibling) src.push(spacedText(c.previousElementSibling));
+      src.push(spacedText(c).slice(0, 250));
+      src.push(...multi);
     } else {
+      src.push(...multi);
       const p = r.closest('div')?.parentElement;
-      if (p) src.push((p.textContent || '').slice(0, 250));
+      if (p) {
+        // text before this group's first option, so the next/previous question in the same card is left out
+        let t = spacedText(p);
+        const first = spacedText(r.labels?.[0] || r.closest('label') || r.parentElement).trim();
+        const i = first ? t.indexOf(first) : -1;
+        const whole = t;
+        if (i > 0) t = t.slice(0, i);
+        src.push(t.slice(-250));
+        // last resort: the topic may only appear in the option wording ("protected veteran", "disability")
+        src.push(whole.slice(0, 250));
+      }
     }
     return src.map(norm).filter(Boolean);
   }
@@ -313,21 +403,35 @@
       if (ctx.tried.has(rs[0])) continue; ctx.tried.add(rs[0]);
       if (rs.some(r => r.checked)) continue; // answered radio group: leave it alone
       const src = groupSources(rs[0]);
-      const ans = customAnswer(src, answers) ?? (() => { const k = keyFromSources(src); return k ? valueFor(k, profile) : ''; })();
+      const ans = customAnswer(src, answers) ?? (() => { const k = keyFromGroupSources(src); return k ? valueFor(k, profile) : ''; })();
       if (!ans) continue;
       const m = pick(rs.map(r => ({ text: optionLabel(r), value: r.value, r })), ans);
-      if (m) { m.r.click(); mark(m.r.parentElement || m.r); ctx.filled++; }
+      if (m) {
+        m.r.click();
+        if (!m.r.checked) (m.r.labels?.[0] || m.r.closest('label'))?.click(); // some sites only react to the label
+        mark(m.r.parentElement || m.r); ctx.filled++;
+      } else ctx.missed.push((src[0] || 'a radio question').slice(0, 40));
     }
 
     // Checkbox groups (never unchecks anything)
     const cbs = [...document.querySelectorAll('input[type=checkbox]:not([disabled]), [role=checkbox]:not(input):not([aria-disabled=true])')]
       .filter(looseVisible);
-    for (const g of groupBy(cbs, (c, i) => c.closest('fieldset,[role=group]') || (c.name ? c.name + '|' + (c.form?.id || '') : 'solo' + i))) {
+    const cbGroupKey = (c, i) => {
+      const fs = c.closest('fieldset,[role=group]'); if (fs) return fs;
+      if (c.name) return c.name + '|' + (c.form?.id || '');
+      // no fieldset/name (e.g. a two-column grid of boxes): boxes under the same question text form one group
+      const sig = ancestorLabelsMulti(c).join('|');
+      return sig ? 'ctx|' + sig : 'solo' + i;
+    };
+    for (const g of groupBy(cbs, cbGroupKey)) {
       if (ctx.tried.has(g[0])) continue; ctx.tried.add(g[0]);
       const labels = g.map(optionLabel);
-      const src = g.length === 1 ? [norm(labels[0]), ...labelSources(g[0])] : groupSources(g[0]);
+      const hasFs = !!g[0].closest('fieldset,[role=group]');
+      const src = g.length === 1 ? [norm(labels[0]), ...labelSources(g[0])]
+        : hasFs ? groupSources(g[0])
+        : [...ancestorLabelsMulti(g[0]).map(norm), ...groupSources(g[0])];
       let ans = customAnswer(src.concat(labels.map(norm)), answers);
-      if (ans == null) { const k = keyFromSources(src); if (k) ans = valueFor(k, profile) || null; }
+      if (ans == null) { const k = g.length > 1 ? keyFromGroupSources(src) : keyFromSources(src); if (k) ans = valueFor(k, profile) || null; }
 
       let wanted = [];
       if (ans) {
@@ -340,18 +444,22 @@
             if (m) wanted.push(m.c);
           }
         }
-      } else if (settings.autoConsent && g.length === 1) {
-        const t = norm(labels[0]);
-        if (CONSENT_RE.test(t) && !MARKETING_RE.test(t)) wanted = [g[0]];
+      } else if (settings.autoConsent) {
+        wanted = g.filter((c, i) => { const t = norm(labels[i]); return CONSENT_RE.test(t) && !MARKETING_RE.test(t); });
       }
+      if (ans && !wanted.length && g.length > 1) ctx.missed.push((src[0] || 'a checkbox question').slice(0, 40));
       for (const c of wanted) {
-        if (!isChecked(c)) { c.click(); mark(c.parentElement || c); ctx.filled++; }
+        if (!isChecked(c)) {
+          c.click();
+          if (c.type === 'checkbox' && !c.checked) (c.labels?.[0] || c.closest('label'))?.click(); // some sites only react to the label
+          mark(c.parentElement || c); ctx.filled++;
+        }
       }
     }
 
     // Text inputs, textareas, native selects, custom dropdowns, file inputs
     const els = [...document.querySelectorAll('input,textarea,select,[role="combobox"],[aria-haspopup="listbox"]')].filter(el => {
-      if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') return false;
+      if (el.disabled || (el.readOnly && !isCombo(el)) || el.getAttribute('aria-disabled') === 'true') return false;
       const combo = isCombo(el);
       if (!combo && el.tagName === 'INPUT' &&
         ['hidden', 'submit', 'button', 'image', 'reset', 'password', 'radio', 'checkbox'].includes(el.type)) return false;

@@ -24,7 +24,7 @@ Aliases cover US/UK, Yes/No, degree names. The profile Country breaks ties (e.g.
 If nothing matches, the field is skipped and listed in the toast so the user can add a custom answer.
 
 ## Custom answers
-Left box: comma-separated keywords found in the question. Right box: the answer. These override everything else.
+Left box: comma-separated keywords found in the question (whole words only; the most specific/longest match wins; the whole box also counts as one phrase). Right box: the answer. These override everything else.
 Alternatives: "Female // Woman" are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
 Checkbox lists and multi-selects: separate choices with semicolons. Single checkbox: answer "Yes".
 
