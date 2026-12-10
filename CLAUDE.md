@@ -26,6 +26,7 @@ If nothing matches, the field is skipped and listed in the toast so the user can
 ## Custom answers
 Left box: comma-separated keywords found in the question (whole words only; the most specific/longest match wins; the whole box also counts as one phrase). Right box: the answer. These override everything else.
 Alternatives: "Female // Woman" (separator is " // " WITH spaces, so URLs like https://x.com are never split) are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
+Generic words (state, city, country, address, zip, school, degree, major) only count when the question is short (<= 8 words); see GENERIC_KEYS in content.js. So "please state the employee's name" is not the State field. Custom-answer keywords of 1-2 words follow the same rule.
 Checkbox lists and multi-selects: separate choices with semicolons. Single checkbox: answer "Yes".
 
 ## Safari setup (macOS)

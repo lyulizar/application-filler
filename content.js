@@ -25,7 +25,7 @@
     ['portfolio', /portfolio|personal\s*(web)?site|website|your site/],
     ['zip', /\bzip\b|postal/],
     ['city', /\bcity\b|\btown\b/],
-    ['state', /\bstate\b|province/],
+    ['state', /\bstate\b(?!\s+(the|your|why|how|if|any|that|whether|what|a|an|reason|name|briefly)\b)|province/],
     ['country', /country/],
     ['address', /address|street/],
     ['currentCompany', /current\s*(company|employer)|most recent\s*(company|employer)|employer|company name/],
@@ -42,7 +42,7 @@
     ['relocate', /relocat/],
     ['gender', /gender/],
     ['race', /\brace\b|ethnic/],
-    ['veteran', /veteran/],
+    ['veteran', /veteran|military|armed forces/],
     ['disability', /disabilit/],
     ['hearAbout', /how did you hear|hear about (us|this)|referral source/],
     ['fullName', /^(full |legal |your )?name\b|full name/]
@@ -109,8 +109,14 @@
     return out.map(norm).filter(Boolean);
   }
 
+  // Words like "state", "city", "country" show up inside long sentences all the time ("...please state the employee's
+  // name", "...the country your employer is in"). For those fields the question must be short to count as asking for them.
+  const wc = t => (t || '').split(/\s+/).filter(Boolean).length;
+  const GENERIC_KEYS = new Set(['state', 'city', 'country', 'address', 'zip', 'school', 'degree', 'major']);
+  const STATE_VERB = /\bstate\s+(the|your|why|how|if|any|that|whether|what|a|an|reason|name|briefly)\b/;
+
   function keyFromSources(sources) {
-    for (const s of sources) for (const [k, re] of RULES) if (re.test(s)) return k;
+    for (const s of sources) for (const [k, re] of RULES) if (re.test(s) && !(GENERIC_KEYS.has(k) && wc(s) > 8)) return k;
     return null;
   }
 
@@ -121,7 +127,7 @@
       let best = null, at = -1;
       for (const [k, re] of RULES) {
         const m = re.exec(s);
-        if (m && m.index > at) { best = k; at = m.index; }
+        if (m && m.index > at && !(GENERIC_KEYS.has(k) && wc(s) > 8)) { best = k; at = m.index; }
       }
       if (best) return best;
     }
@@ -236,12 +242,17 @@
   // and the most specific (longest) matching keyword wins, so a long question beats a one-word keyword.
   // The whole text of the left box counts as one phrase too, so questions that contain commas still work.
   function customAnswer(sources, answers) {
-    const hay = norm(sources.join(' | '));
+    const srcs = sources.map(norm).filter(Boolean);
+    const hay = srcs.join(' | ');
+    const short = srcs.slice(0, 4).filter(x => wc(x) <= 8);   // the label itself, not container text
     let best = null, bestLen = 0;
     for (const a of answers) {
       const q = a.q || '';
       for (const k of [norm(q), ...q.split(',').map(norm)]) {
-        if (k && k.length > bestLen && hasWord(hay, k)) { best = a.a; bestLen = k.length; }
+        if (!k || k.length <= bestLen) continue;
+        const generic = wc(k) <= 2;   // "State", "City", "Country": a whole short label, never a word in a sentence
+        const hit = generic ? short.some(x => hasWord(x, k) && !(k === 'state' && STATE_VERB.test(x))) : hasWord(hay, k);
+        if (hit) { best = a.a; bestLen = k.length; }
       }
     }
     return best;
@@ -312,11 +323,13 @@
     return !!(box && box.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]'));
   }
 
+  let LAST_OPTS = [];   // options seen by the last dropdown attempt (for the console report)
   async function fillCombo(el, ans) {
     const isInput = el.tagName === 'INPUT';
     el.focus();
     if (isInput) { clickFull(el); pressKey(el, 'ArrowDown', 'ArrowDown'); } else el.click();
     let opts = await waitOptions(el, 1500);
+    LAST_OPTS = opts.map(o => o.text.trim()).slice(0, 12);
     let m = pick(opts, ans);
     if (!m && isInput) {                       // type to filter long lists, then retry
       setValue(el, firstAlt(ans));
@@ -411,13 +424,16 @@
       if (rs.some(r => r.checked)) continue; // answered radio group: leave it alone
       const src = groupSources(rs[0]);
       const ans = customAnswer(src, answers) ?? (() => { const k = keyFromGroupSources(src); return k ? valueFor(k, profile) : ''; })();
-      if (!ans) continue;
+      if (!ans) { ctx.unknown.push((src[0] || 'a radio question').slice(0, 40)); continue; }
       const m = pick(rs.map(r => ({ text: optionLabel(r), value: r.value, r })), ans);
       if (m) {
         m.r.click();
         if (!m.r.checked) (m.r.labels?.[0] || m.r.closest('label'))?.click(); // some sites only react to the label
         mark(m.r.parentElement || m.r); ctx.filled++;
-      } else ctx.missed.push((src[0] || 'a radio question').slice(0, 40));
+      } else {
+        ctx.missed.push((src[0] || 'a radio question').slice(0, 40));
+        console.log('[Application Filler] no matching radio option', { question: src[0], looking_for: ans, options: rs.map(optionLabel).map(t => t.trim()) });
+      }
     }
 
     // Checkbox groups (never unchecks anything)
@@ -505,8 +521,16 @@
         else if (isSelect) ok = fillSelect(el, ans);
         else { setValue(el, firstAlt(ans)); ok = true; }
         if (ok) { mark(combo && el.tagName === 'INPUT' ? (el.closest('[class*="control"]') || el) : el, false); ctx.filled++; }
-        else ctx.missed.push((sources[0] || el.name || 'a dropdown').slice(0, 40));
+        else {
+          ctx.missed.push((sources[0] || el.name || 'a dropdown').slice(0, 40));
+          console.log('[Application Filler] no matching option', { question: sources[0], looking_for: ans,
+            options: combo ? LAST_OPTS : [...el.options].map(o => o.textContent.trim()).slice(0, 12) });
+        }
         continue;
+      }
+      if ((combo || isSelect) && !key) {   // a dropdown whose question we could not identify
+        ctx.unknown.push((sources[0] || el.name || 'a dropdown').slice(0, 40));
+        console.log('[Application Filler] could not tell what this dropdown asks', sources.slice(0, 4));
       }
 
       // Open-ended question with no stored answer -> optional AI draft
@@ -532,7 +556,7 @@
     const ctx = {
       profile, answers, settings, resume,
       jobText: (document.title + '\n' + (document.body?.innerText || '')).slice(0, 6000),
-      filled: 0, drafted: 0, aiCalls: 0, missed: [], tried: new WeakSet()
+      filled: 0, drafted: 0, aiCalls: 0, missed: [], unknown: [], tried: new WeakSet()
     };
     await sweep(ctx);
     await sleep(600);
@@ -542,6 +566,8 @@
       let msg = `Filled ${ctx.filled} field(s)`;
       if (ctx.drafted) msg += `, drafted ${ctx.drafted} with AI (purple)`;
       if (ctx.missed.length) msg += `. No matching option for: ${[...new Set(ctx.missed)].slice(0, 3).join(', ')}`;
+      const unk = [...new Set(ctx.unknown)];
+      if (unk.length) msg += `. Not sure what these ask (add a custom answer): ${unk.slice(0, 3).join(' | ')}${unk.length > 3 ? ' +' + (unk.length - 3) + ' more' : ''}`;
       toast(msg + '. Review everything, then submit yourself.');
     }
     return { filled: ctx.filled, drafted: ctx.drafted };
