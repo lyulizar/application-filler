@@ -23,6 +23,14 @@ Tiers: exact, starts-with whole word, contains whole word, answer contains optio
 Aliases cover US/UK, Yes/No, degree names. The profile Country breaks ties (e.g. "+1" -> "+1 United States").
 If nothing matches, the field is skipped and listed in the toast so the user can add a custom answer.
 
+## Question meaning (added 2026-12-15)
+- Signature boxes (content.js: signatureKey) are detected before custom answers: "signature/e-sign/signify" anywhere around a text box, or a long "I certify ... true and complete" paragraph as the label. Value = full name, plus today's date (MM/DD/YYYY) when the instructions mention a date. A short "Date" box next to it gets today's date (rule todayDate).
+- Helper text under a box (aria-describedby or the next text block, stopping at the next field/label) is read as a label source (helperAfter).
+- RULES entries may carry a third element 'short': that rule only counts in labels of <= 8 words. Bare "employer" uses it, so certification text never fills the company name.
+- Yes/No profile answers vs sentence options (ynFallback): keeps options with the same polarity (not/no/never), drops decline options, narrows by topic (relocate/sponsorship/authorized). For relocate=Yes, "I already reside near ..." is chosen only when the question names the profile City; otherwise the "willing to relocate" option. Only a single clear winner is used.
+- lgbtq is a profile self-ID field matched by /lgbt|\bqueer\b/ (LGBTQ+, LGBT2QIA+, 2SLGBTQIA+). An older custom-answer row whose keywords mention LGBT is used as its value if the field is empty. The gender rule also matches "Sex" (not "sexual orientation" or "sex offender") and ignores "transgender".
+- Test: `cd tests && npm i jsdom@24 && node fill.test.js` (mock page with the signature, Lyft relocation, LGBT2QIA+ and Date questions).
+
 ## Custom answers
 Left box: comma-separated keywords found in the question (whole words only; the most specific/longest match wins; the whole box also counts as one phrase). Right box: the answer. These override everything else.
 Alternatives: "Female // Woman" (separator is " // " WITH spaces, so URLs like https://x.com are never split) are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
@@ -40,4 +48,4 @@ Checkbox lists and multi-selects: separate choices with semicolons. Single check
 ## Known limits / ideas
 - Unusual custom dropdowns may not fill; add a rule in fillCombo/visibleOptions for that site.
 - Multi-step forms may need another click on "Fill application" per step.
-- Verify changes with `node --check content.js` and test on a real application page; there are no automated tests yet.
+- Verify changes with `node --check content.js`, run tests/fill.test.js, and test on a real application page.

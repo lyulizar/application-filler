@@ -37,6 +37,7 @@ const PROFILE_FIELDS = [
   { g: 'Optional self-identification (leave blank to skip; "Decline to self-identify" is supported)', k: 'race', l: 'Race / ethnicity', t: 'eeo' },
   { g: 'Optional self-identification (leave blank to skip; "Decline to self-identify" is supported)', k: 'veteran', l: 'Veteran status', t: 'eeo' },
   { g: 'Optional self-identification (leave blank to skip; "Decline to self-identify" is supported)', k: 'disability', l: 'Disability status', t: 'eeo' },
+  { g: 'Optional self-identification (leave blank to skip; "Decline to self-identify" is supported)', k: 'lgbtq', l: 'LGBTQ+ community member? (any wording: LGBTQ+, LGBT2QIA+...)', t: 'eeo' },
 
   { g: 'Background for AI-drafted answers (only used if AI drafting is on)', k: 'background', l: 'Resume summary, key achievements, anything you want used in open-ended answers', t: 'long' }
 ];

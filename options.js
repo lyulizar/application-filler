@@ -37,6 +37,10 @@ $('#addAns').onclick = () => addRow();
   const d = await chrome.storage.local.get(['profile', 'answers', 'settings', 'resume']);
   const p = d.profile || {};
   PROFILE_FIELDS.forEach(f => { $('#f_' + f.k).value = p[f.k] || ''; });
+  if (!p.lgbtq) {   // carry over an older custom answer like "part of LGBTQ+ community?"
+    const row = (d.answers || []).find(a => /lgbt|\bqueer\b/i.test(a.q || ''));
+    if (row) $('#f_lgbtq').value = row.a;
+  }
   (d.answers || []).forEach(a => addRow(a.q, a.a));
   if (!(d.answers || []).length) addRow();
   const s = d.settings || {};

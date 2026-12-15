@@ -28,7 +28,9 @@
     ['state', /\bstate\b(?!\s+(the|your|why|how|if|any|that|whether|what|a|an|reason|name|briefly)\b)|province/],
     ['country', /country/],
     ['address', /address|street/],
-    ['currentCompany', /current\s*(company|employer)|most recent\s*(company|employer)|employer|company name/],
+    ['currentCompany', /current\s*(company|employer)|most recent\s*(company|employer)|(employer|company) name|name of (your )?(current |most recent )?(employer|company)/],
+    // bare "employer" only in a short label: certification text ("release the Employer from any liability") is not this field
+    ['currentCompany', /\bemployer\b/, 'short'],
     ['currentTitle', /current\s*(job\s*)?(title|position)|most recent\s*(job\s*)?title|job title/],
     ['school', /school|university|college|institution/],
     ['degree', /degree/],
@@ -37,10 +39,13 @@
     ['yearsExperience', /years?\s*of\s*(relevant\s*|work\s*|professional\s*)?experience/],
     ['salary', /salary|compensation|pay expectation/],
     ['startDate', /start date|available to start|notice period|earliest.*start/],
+    ['todayDate', /today'?s date|date signed|signature date|date of signature|^date$/],
     ['authorized', /authori[sz]ed to work|legally (authori[sz]ed|eligible)|work authori[sz]ation|right to work/],
     ['sponsorship', /sponsor/],
     ['relocate', /relocat/],
-    ['gender', /gender/],
+    ['lgbtq', /lgbt|\bqueer\b/],          // LGBTQ+, LGBT2QIA+, 2SLGBTQIA+ ... (not "genderqueer")
+    // "Sex" means gender here, but never "sexual orientation" or "sex offender" (background-check questions)
+    ['gender', /(?<!trans)gender|\bsex\b(?!\s*offend)/],
     ['race', /\brace\b|ethnic/],
     ['veteran', /veteran|military|armed forces/],
     ['disability', /disabilit/],
@@ -106,7 +111,40 @@
     if (near) out.push(near.textContent);
     out.push(...ancestorLabels(el));
     out.push(el.name || '', el.id || '', el.getAttribute('data-qa') || '');
+    out.push(...helperAfter(el));   // last, so it only decides when nothing above matched
     return out.map(norm).filter(Boolean);
+  }
+
+  // Instructions placed under the box ("Please enter your full name and today's date to signify your electronic
+  // signature"). Stops at the next field or label, so the next question's text is never picked up.
+  function helperAfter(el) {
+    const out = [];
+    const d = el.getAttribute('aria-describedby');
+    if (d) out.push(d.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
+    let n = el;
+    for (let i = 0; i < 3 && n && n !== document.body; i++, n = n.parentElement) {
+      const nx = n.nextElementSibling;
+      if (!nx) continue;
+      if (/^(INPUT|SELECT|TEXTAREA|BUTTON|LABEL)$/.test(nx.tagName) || nx.querySelector('input,select,textarea,button,label')) break;
+      const t = spacedText(nx);
+      if (t && t.length < 250 && !/[?*]\s*$/.test(t)) { out.push(t); break; }
+    }
+    return out;
+  }
+
+  // Electronic signature boxes: strong wording anywhere around the field, or the field's question is itself a long
+  // certification paragraph ("I certify that the facts ... are true and complete"). Text boxes only.
+  const SIGNATURE_RE = /signature|\be\s*sign|\bsignify|\bsign (here|below)|type your (full |legal )*name (here|below|to sign)/;
+  const CERTIFY_RE = /\b(i|hereby) certify\b|\bi attest\b|true and (complete|correct)/;
+  function signatureKey(el, sources) {
+    if (el.tagName === 'SELECT' || isCombo(el)) return null;
+    if (el.tagName === 'INPUT' && !['text', 'search', ''].includes(el.type)) return null;
+    // the separate short "Date" / "Today's date" box next to a signature stays a date
+    if (sources.some(s => wc(s) <= 4 && /today'?s date|date signed|signature date|^date$/.test(s))) return null;
+    const strong = sources.some(s => SIGNATURE_RE.test(s));
+    const certify = sources.some(s => CERTIFY_RE.test(s) && wc(s) > 15);
+    if (!strong && !certify) return null;
+    return sources.some(s => SIGNATURE_RE.test(s) && /\bdate\b/.test(s)) ? 'signatureWithDate' : 'signature';
   }
 
   // Words like "state", "city", "country" show up inside long sentences all the time ("...please state the employee's
@@ -116,7 +154,7 @@
   const STATE_VERB = /\bstate\s+(the|your|why|how|if|any|that|whether|what|a|an|reason|name|briefly)\b/;
 
   function keyFromSources(sources) {
-    for (const s of sources) for (const [k, re] of RULES) if (re.test(s) && !(GENERIC_KEYS.has(k) && wc(s) > 8)) return k;
+    for (const s of sources) for (const [k, re, only] of RULES) if (re.test(s) && !((GENERIC_KEYS.has(k) || only === 'short') && wc(s) > 8)) return k;
     return null;
   }
 
@@ -125,9 +163,9 @@
   function keyFromGroupSources(sources) {
     for (const s of sources) {
       let best = null, at = -1;
-      for (const [k, re] of RULES) {
+      for (const [k, re, only] of RULES) {
         const m = re.exec(s);
-        if (m && m.index > at && !(GENERIC_KEYS.has(k) && wc(s) > 8)) { best = k; at = m.index; }
+        if (m && m.index > at && !((GENERIC_KEYS.has(k) || only === 'short') && wc(s) > 8)) { best = k; at = m.index; }
       }
       if (best) return best;
     }
@@ -168,7 +206,28 @@
   const DECLINE_ANS = /decline|prefer not|rather not|choose not|do not wish|dont wish|do not want|dont want|not to (say|answer|disclose|identify)/;
   const DECLINE_OPT = /decline|prefer not|rather not|choose not|not wish|dont wish|do not want|dont want|not to (say|answer|disclose|identify)|not (want|wish) to/;
 
-  function pickOne(opts, ans) {
+  // A Yes/No answer against options that are full sentences with no "Yes" in them:
+  //   "I am willing to relocate..." / "I am not willing to relocate..." / "I already reside near a Lyft office..."
+  // Keep options with the same polarity (not/no/never), then narrow by topic. Only one clear winner is used.
+  const TOPIC = { relocate: /relocat|move|willing/, sponsorship: /sponsor|visa/, authorized: /authori[sz]|eligib|legally|right to work/ };
+  const LOCAL_OPT = /\b(already|currently) (reside|live|located|based)|\blocal\b|\bcommut/;
+  function ynFallback(opts, a0, info) {
+    const yes = /^(yes|y|true)$/.test(a0), no = /^(no|n|false)$/.test(a0);
+    if (!yes && !no) return null;
+    let pool = opts.filter(o => { const t = mn(o.text); return t && !PLACEHOLDER_RE.test(o.text.trim()) && !DECLINE_OPT.test(t) && isNeg(o.text) === no; });
+    if (info.key === 'relocate' && yes && pool.length > 1) {
+      // "I already live near the office" only if the question names the user's own city
+      const local = pool.filter(o => LOCAL_OPT.test(mn(o.text)));
+      const here = !!(info.city && info.question && hasWord(info.question, mn(info.city)));
+      const narrowed = here ? local : pool.filter(o => !local.includes(o));
+      if (narrowed.length) pool = narrowed;
+    }
+    const re = TOPIC[info.key];
+    if (re && pool.length > 1) { const t = pool.filter(o => re.test(mn(o.text))); if (t.length) pool = t; }
+    return pool.length === 1 ? pool[0] : null;
+  }
+
+  function pickOne(opts, ans, info = {}) {
     const a0 = mn(ans); if (!a0) return null;
     const t = o => mn(o.text);
     if (DECLINE_ANS.test(a0)) return opts.find(o => DECLINE_OPT.test(t(o))) || null;
@@ -194,7 +253,7 @@
     // Last resort: shared meaningful words (plurals ignored), same yes/no polarity, one clear winner.
     // "Do not have disabilities" -> "No, I do not have a disability and have not had one in the past"
     const A = new Set(toks(a0).filter(w => !NEG.has(w)));
-    if (!A.size) return null;
+    if (!A.size) return ynFallback(opts, a0, info);
     let best = null, bestC = 0, bestP = 0, tie = false;
     for (const o of opts) {
       if (isNeg(o.text) !== neg) continue;
@@ -204,15 +263,15 @@
       if (c > bestC || (c === bestC && p > bestP)) { best = o; bestC = c; bestP = p; tie = false; }
       else if (c === bestC && p === bestP) tie = true;
     }
-    return bestC >= 0.6 && !tie ? best : null;
+    return bestC >= 0.6 && !tie ? best : ynFallback(opts, a0, info);
   }
 
   // Alternatives are separated by " // " WITH spaces, so URLs (https://...) are never cut apart.
   const ALT_SEP = /\s+\/\/\s+/;
   // "Female // Woman": try each alternative in order, first one that matches wins
-  function pick(opts, ans) {
+  function pick(opts, ans, info) {
     for (const alt of String(ans).split(ALT_SEP)) {
-      const m = pickOne(opts, alt.trim());
+      const m = pickOne(opts, alt.trim(), info);
       if (m) return m;
     }
     return null;
@@ -233,8 +292,12 @@
     el.title = ai ? 'AI-drafted: please review and edit' : 'Filled by Application Filler';
   }
 
+  const today = () => new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  const fullNameOf = p => [p.firstName, p.lastName].filter(Boolean).join(' ');
   const valueFor = (key, p) =>
-    key === 'fullName' ? [p.firstName, p.lastName].filter(Boolean).join(' ')
+    key === 'fullName' || key === 'signature' ? fullNameOf(p)
+    : key === 'signatureWithDate' ? (fullNameOf(p) ? fullNameOf(p) + ' ' + today() : '')
+    : key === 'todayDate' ? today()
     : key === 'phoneCode' ? (p.phoneCode || ((p.phone || '').match(/^\+\d{1,3}/) || [''])[0])
     : (p[key] || '');
 
@@ -273,7 +336,7 @@
   const isEmptyish = v => { const t = (v || '').trim(); return !t || PREFIX_ONLY.test(t); };
 
   // ---------- native <select> ----------
-  function fillSelect(el, ans) {
+  function fillSelect(el, ans, info) {
     const opts = [...el.options].map(o => ({ text: o.textContent, value: o.value, o }));
     if (el.multiple) {
       let any = false;
@@ -283,7 +346,7 @@
       if (any) { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
       return any;
     }
-    const m = pick(opts, ans);
+    const m = pick(opts, ans, info);
     if (!m) return false;
     setValue(el, m.value);
     return true;
@@ -324,18 +387,18 @@
   }
 
   let LAST_OPTS = [];   // options seen by the last dropdown attempt (for the console report)
-  async function fillCombo(el, ans) {
+  async function fillCombo(el, ans, info) {
     const isInput = el.tagName === 'INPUT';
     el.focus();
     if (isInput) { clickFull(el); pressKey(el, 'ArrowDown', 'ArrowDown'); } else el.click();
     let opts = await waitOptions(el, 1500);
     LAST_OPTS = opts.map(o => o.text.trim()).slice(0, 12);
-    let m = pick(opts, ans);
+    let m = pick(opts, ans, info);
     if (!m && isInput) {                       // type to filter long lists, then retry
       setValue(el, firstAlt(ans));
       await sleep(400);
       opts = await waitOptions(el, 1200);
-      m = pick(opts, ans);
+      m = pick(opts, ans, info);
     }
     if (m) { clickFull(m.n); await sleep(150); return true; }
     pressKey(el, 'Escape', 'Escape');
@@ -423,9 +486,11 @@
       if (ctx.tried.has(rs[0])) continue; ctx.tried.add(rs[0]);
       if (rs.some(r => r.checked)) continue; // answered radio group: leave it alone
       const src = groupSources(rs[0]);
-      const ans = customAnswer(src, answers) ?? (() => { const k = keyFromGroupSources(src); return k ? valueFor(k, profile) : ''; })();
+      const custom = customAnswer(src, answers);
+      const rkey = custom == null ? keyFromGroupSources(src) : null;
+      const ans = custom ?? (rkey ? valueFor(rkey, profile) : '');
       if (!ans) { ctx.unknown.push((src[0] || 'a radio question').slice(0, 40)); continue; }
-      const m = pick(rs.map(r => ({ text: optionLabel(r), value: r.value, r })), ans);
+      const m = pick(rs.map(r => ({ text: optionLabel(r), value: r.value, r })), ans, { key: rkey, question: src.join(' | '), city: profile.city });
       if (m) {
         m.r.click();
         if (!m.r.checked) (m.r.labels?.[0] || m.r.closest('label'))?.click(); // some sites only react to the label
@@ -511,14 +576,16 @@
         : !isEmptyish(el.value);
       if (has) continue;
 
-      let ans = customAnswer(sources, answers);
-      const key = ans == null ? matchKey(el) : null;
+      const sig = signatureKey(el, sources);
+      let ans = sig ? null : customAnswer(sources, answers);
+      const key = sig || (ans == null ? matchKey(el) : null);
       if (ans == null && key) ans = valueFor(key, profile);
+      const info = { key, question: sources.join(' | '), city: profile.city };
 
       if (ans) {
         let ok;
-        if (combo) ok = await fillCombo(el, ans);
-        else if (isSelect) ok = fillSelect(el, ans);
+        if (combo) ok = await fillCombo(el, ans, info);
+        else if (isSelect) ok = fillSelect(el, ans, info);
         else { setValue(el, firstAlt(ans)); ok = true; }
         if (ok) { mark(combo && el.tagName === 'INPUT' ? (el.closest('[class*="control"]') || el) : el, false); ctx.filled++; }
         else {
@@ -551,7 +618,13 @@
       try { await chrome.runtime.sendMessage({ type: 'SEED' }); } catch (e) { /* ignore */ }
       store = await chrome.storage.local.get(KEYS);
     }
-    const { profile = {}, answers = [], settings = {}, resume } = store;
+    const { answers = [], settings = {}, resume } = store;
+    let profile = store.profile || {};
+    // Older setups saved this as a custom answer ("part of LGBTQ+ community?"); use it for every wording of the question
+    if (!profile.lgbtq) {
+      const row = answers.find(a => /lgbt|\bqueer\b/i.test(a.q || ''));
+      if (row) profile = { ...profile, lgbtq: row.a };
+    }
     HINT = profile.country ? expand(mn(profile.country)) : [];
     const ctx = {
       profile, answers, settings, resume,
