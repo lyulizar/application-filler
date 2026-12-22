@@ -23,6 +23,13 @@ Tiers: exact, starts-with whole word, contains whole word, answer contains optio
 Aliases cover US/UK, Yes/No, degree names. The profile Country breaks ties (e.g. "+1" -> "+1 United States").
 If nothing matches, the field is skipped and listed in the toast so the user can add a custom answer.
 
+## Country phone code and shared menus (added 2026-12-21)
+- Answers containing a dial code go through pickDial first: country names are compared exactly (aliases included) after removing the code, so "+1" plus Country = United States picks "United States of America (+1)". A bare "+1" with no known country is skipped, not guessed.
+- US territories (Minor Outlying Islands, Virgin Islands) are never chosen unless the answer names them (TERRITORY_RE).
+- fillCombo ignores options that were on screen before it opened its own menu (`stale`), so one field's answer cannot be clicked into another field's open list.
+- When typing to filter, each " // " alternative is tried in turn.
+- Test: `node tests/dropdown.test.js` (same jsdom install as fill.test.js).
+
 ## Question meaning (added 2026-12-15)
 - Signature boxes (content.js: signatureKey) are detected before custom answers: "signature/e-sign/signify" anywhere around a text box, or a long "I certify ... true and complete" paragraph as the label. Value = full name, plus today's date (MM/DD/YYYY) when the instructions mention a date. A short "Date" box next to it gets today's date (rule todayDate).
 - Helper text under a box (aria-describedby or the next text block, stopping at the next field/label) is read as a label source (helperAfter).
@@ -33,6 +40,7 @@ If nothing matches, the field is skipped and listed in the toast so the user can
 
 ## Custom answers
 Left box: comma-separated keywords found in the question (whole words only; the most specific/longest match wins; the whole box also counts as one phrase). Right box: the answer. These override everything else.
+Punctuation is ignored when matching, and long question text (300-3000 characters) is searched for custom answers only (longSources), so a saved short question matches a longer version on the page. Test: `node tests/longquestion.test.js`.
 Alternatives: "Female // Woman" (separator is " // " WITH spaces, so URLs like https://x.com are never split) are tried in order for dropdowns/radios/checkboxes; text boxes use the first. Built-in synonyms exist for gender, countries, Yes/No and degrees (ALIASES in content.js).
 Generic words (state, city, country, address, zip, school, degree, major) only count when the question is short (<= 8 words); see GENERIC_KEYS in content.js. So "please state the employee's name" is not the State field. Custom-answer keywords of 1-2 words follow the same rule.
 Checkbox lists and multi-selects: separate choices with semicolons. Single checkbox: answer "Yes".

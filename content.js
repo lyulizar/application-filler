@@ -227,8 +227,24 @@
     return pool.length === 1 ? pool[0] : null;
   }
 
+  // US territories start with or contain "United States" / "U.S." but are never meant unless the answer names them.
+  const TERRITORY_RE = /minor outlying|virgin islands/;
+  // "United States of America (+1)", "+1 United States" -> country name and dial code separately
+  const DIAL_RE = /\+\s*\d[\d\s-]*/;
+  const dialOf = s => ((s || '').match(DIAL_RE) || [''])[0].replace(/\D/g, '');
+  const countryOf = s => mn((s || '').replace(DIAL_RE, ' ').replace(/[^\p{L}\s.'’-]/gu, ' '));
+  // Phone country code: compare country names exactly, because many countries share a code such as +1.
+  // Names come from the answer itself ("+1 // United States (+1)"), else from the profile Country.
+  function pickDial(opts, alts) {
+    const own = alts.map(countryOf).filter(Boolean);
+    const names = new Set(own.length ? own.flatMap(expand) : HINT);
+    const code = alts.map(dialOf).find(Boolean);
+    return opts.find(o => names.has(countryOf(o.text)) && (!dialOf(o.text) || !code || dialOf(o.text) === code)) || null;
+  }
+
   function pickOne(opts, ans, info = {}) {
     const a0 = mn(ans); if (!a0) return null;
+    if (!TERRITORY_RE.test(a0)) opts = opts.filter(o => !TERRITORY_RE.test(mn(o.text)));
     const t = o => mn(o.text);
     if (DECLINE_ANS.test(a0)) return opts.find(o => DECLINE_OPT.test(t(o))) || null;
 
@@ -247,7 +263,10 @@
         // "Veteran" must not pick "I am NOT a veteran": prefer options with the same polarity
         const same = hits.filter(o => isNeg(o.text) === neg);
         const pool = same.length ? same : hits;
-        return pool.find(o => HINT.some(h => hasWord(t(o), h))) || pool[0];
+        const hinted = pool.find(o => HINT.some(h => hasWord(t(o), h)));
+        // a bare "+1" that fits several named countries is a guess: skip it
+        if (!hinted && /^\+\d+$/.test(a0) && pool.some(o => countryOf(o.text))) return null;
+        return hinted || pool[0];
       }
     }
     // Last resort: shared meaningful words (plurals ignored), same yes/no polarity, one clear winner.
@@ -270,7 +289,9 @@
   const ALT_SEP = /\s+\/\/\s+/;
   // "Female // Woman": try each alternative in order, first one that matches wins
   function pick(opts, ans, info) {
-    for (const alt of String(ans).split(ALT_SEP)) {
+    const alts = String(ans).split(ALT_SEP);
+    if (alts.some(a => /\+\d/.test(a))) { const m = pickDial(opts, alts); if (m) return m; }
+    for (const alt of alts) {
       const m = pickOne(opts, alt.trim(), info);
       if (m) return m;
     }
@@ -304,14 +325,33 @@
   // Keywords match whole words only ("city" must not match "ethnicity", "state" must not match "United States"),
   // and the most specific (longest) matching keyword wins, so a long question beats a one-word keyword.
   // The whole text of the left box counts as one phrase too, so questions that contain commas still work.
-  function customAnswer(sources, answers) {
-    const srcs = sources.map(norm).filter(Boolean);
-    const hay = srcs.join(' | ');
+  // Punctuation is ignored on both sides: "Official?" must match "Official?A Government Official is...".
+  const flat = s => norm(s).replace(/['’]/g, '').replace(/[^\p{L}\p{N}+#]+/gu, ' ').trim();
+  // Full question text, however long. Used only for custom answers: the built-in RULES would misfire on long paragraphs.
+  function longSources(el) {
+    const out = [];
+    const lb = el.getAttribute('aria-labelledby');
+    if (lb) out.push(lb.split(/\s+/).map(id => spacedText(document.getElementById(id))).join(' '));
+    if (el.labels) for (const l of el.labels) out.push(spacedText(l));
+    let n = el;
+    for (let i = 0; i < 7 && n && n !== document.body; i++, n = n.parentElement) {
+      const prev = n.previousElementSibling;
+      if (!prev) continue;
+      if (prev.matches('input,select,textarea,button') || prev.querySelector('input,select,textarea')) break;
+      const t = spacedText(prev);
+      if (t.length >= 300 && t.length < 3000) { out.push(t); break; }
+    }
+    return out;
+  }
+
+  function customAnswer(sources, answers, long = []) {
+    const srcs = sources.map(flat).filter(Boolean);
+    const hay = [...srcs, ...long.map(flat)].join(' | ');
     const short = srcs.slice(0, 4).filter(x => wc(x) <= 8);   // the label itself, not container text
     let best = null, bestLen = 0;
     for (const a of answers) {
       const q = a.q || '';
-      for (const k of [norm(q), ...q.split(',').map(norm)]) {
+      for (const k of [flat(q), ...q.split(',').map(flat)]) {
         if (!k || k.length <= bestLen) continue;
         const generic = wc(k) <= 2;   // "State", "City", "Country": a whole short label, never a word in a sentence
         const hit = generic ? short.some(x => hasWord(x, k) && !(k === 'state' && STATE_VERB.test(x))) : hasWord(hay, k);
@@ -361,18 +401,21 @@
 
   const OPTION_SEL = '[role="option"], [id*="-option-"], [class*="__option"], [class*="-option"], li[class*="option"]';
 
-  function visibleOptions(combo) {
+  // `stale`: options that were already on screen before this dropdown was opened (another field's menu that did not
+  // close). They must never be used, or this field's answer gets clicked into the other field.
+  function visibleOptions(combo, stale) {
     const owned = document.getElementById(combo.getAttribute('aria-controls') || combo.getAttribute('aria-owns') || '__none__');
     const scope = owned && owned.getClientRects().length ? owned : document;
     const all = [...scope.querySelectorAll(OPTION_SEL)].filter(n => n.getClientRects().length);
     return all.filter(n => !all.some(m => m !== n && n.contains(m))) // leaf-most only, not wrapper lists
+      .filter(n => scope !== document || !stale || stale.get(n) !== n.textContent)
       .map(n => ({ text: n.textContent, value: n.textContent, n }));
   }
 
-  async function waitOptions(combo, ms) {
+  async function waitOptions(combo, ms, stale) {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
-      const o = visibleOptions(combo);
+      const o = visibleOptions(combo, stale);
       if (o.length) return o;
       await sleep(100);
     }
@@ -389,16 +432,20 @@
   let LAST_OPTS = [];   // options seen by the last dropdown attempt (for the console report)
   async function fillCombo(el, ans, info) {
     const isInput = el.tagName === 'INPUT';
+    const stale = new Map(visibleOptions(el).map(o => [o.n, o.text]));
     el.focus();
     if (isInput) { clickFull(el); pressKey(el, 'ArrowDown', 'ArrowDown'); } else el.click();
-    let opts = await waitOptions(el, 1500);
+    let opts = await waitOptions(el, 1500, stale);
     LAST_OPTS = opts.map(o => o.text.trim()).slice(0, 12);
     let m = pick(opts, ans, info);
     if (!m && isInput) {                       // type to filter long lists, then retry
-      setValue(el, firstAlt(ans));
-      await sleep(400);
-      opts = await waitOptions(el, 1200);
-      m = pick(opts, ans, info);
+      for (const alt of String(ans).split(ALT_SEP).slice(0, 5)) {   // each alternative, until one matches
+        setValue(el, alt.trim());
+        await sleep(400);
+        opts = await waitOptions(el, 1200, stale);
+        m = pick(opts, ans, info);
+        if (m) break;
+      }
     }
     if (m) { clickFull(m.n); await sleep(150); return true; }
     pressKey(el, 'Escape', 'Escape');
@@ -486,7 +533,7 @@
       if (ctx.tried.has(rs[0])) continue; ctx.tried.add(rs[0]);
       if (rs.some(r => r.checked)) continue; // answered radio group: leave it alone
       const src = groupSources(rs[0]);
-      const custom = customAnswer(src, answers);
+      const custom = customAnswer(src, answers, longSources(rs[0].closest('fieldset,[role=radiogroup],[role=group]') || rs[0]));
       const rkey = custom == null ? keyFromGroupSources(src) : null;
       const ans = custom ?? (rkey ? valueFor(rkey, profile) : '');
       if (!ans) { ctx.unknown.push((src[0] || 'a radio question').slice(0, 40)); continue; }
@@ -577,7 +624,7 @@
       if (has) continue;
 
       const sig = signatureKey(el, sources);
-      let ans = sig ? null : customAnswer(sources, answers);
+      let ans = sig ? null : customAnswer(sources, answers, longSources(el));
       const key = sig || (ans == null ? matchKey(el) : null);
       if (ans == null && key) ans = valueFor(key, profile);
       const info = { key, question: sources.join(' | '), city: profile.city };
